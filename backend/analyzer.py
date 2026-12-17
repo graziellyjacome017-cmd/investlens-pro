@@ -735,7 +735,88 @@ def analyze_stock(
         "avg_daily_volume_money": avg_daily_volume_money,
     }
 
-    company_name = info.get("longName") or info.get("shortName") or ticker
+    b3_meta = get_b3_catalog_metadata(ticker) if ticker.endswith(".SA") else None
+    company_name = info.get("longName") or info.get("shortName") or (b3_meta or {}).get("name") or ticker
+    currency_code = info.get("currency") or ("BRL" if ticker.endswith(".SA") else "USD")
+
+    # Fast-info fallback for cloud IPs when yf.Ticker.info is partially throttled
+    fast_mc = fast_low = fast_high = fast_shares = None
+    try:
+        fi = yf_ticker.fast_info
+        if fi is not None:
+            fast_mc = _safe_float(getattr(fi, "market_cap", None))
+            fast_low = _safe_float(getattr(fi, "year_low", None))
+            fast_high = _safe_float(getattr(fi, "year_high", None))
+            fast_shares = _safe_float(getattr(fi, "shares", None))
+    except Exception:
+        pass
+
+    if fundamentals["market_cap"] is None:
+        fundamentals["market_cap"] = fast_mc or _safe_float((b3_meta or {}).get("market_cap"))
+    if fundamentals["fifty_two_week_low"] is None:
+        fundamentals["fifty_two_week_low"] = fast_low or (min(closes_1y) if closes_1y else None)
+    if fundamentals["fifty_two_week_high"] is None:
+        fundamentals["fifty_two_week_high"] = fast_high or (max(closes_1y) if closes_1y else None)
+
+    if include_deep:
+        deep_bundle = build_financials_and_masters(
+            yf_ticker=yf_ticker,
+            info=info,
+            price=price,
+            currency=currency_code,
+            asset_class=asset_class,
+            div_data=div_data,
+            company_name=company_name,
+        )
+        # Backfill missing fundamentals directly from real financial statements (cloud-safe!)
+        ann_list = (deep_bundle.get("statements") or {}).get("annual") or []
+        if ann_list:
+            la = ann_list[-1]
+            mc = fundamentals["market_cap"]
+            ni = la.get("net_income")
+            eq = la.get("equity")
+            rev = la.get("revenue")
+            ebitda_v = la.get("ebitda")
+            debt_v = la.get("total_debt")
+            nd_v = la.get("net_debt")
+            ca_v = la.get("current_assets")
+            cl_v = la.get("current_liabilities")
+            fcf_v = la.get("free_cash_flow")
+            sh_v = fast_shares or la.get("shares")
+
+            if fundamentals["pe_ratio"] is None and mc and ni and ni > 0:
+                fundamentals["pe_ratio"] = round(mc / ni, 2)
+            if fundamentals["pb_ratio"] is None and mc and eq and eq > 0:
+                fundamentals["pb_ratio"] = round(mc / eq, 2)
+            if fundamentals["roe_pct"] is None and ni is not None and eq and eq > 0:
+                fundamentals["roe_pct"] = round((ni / eq) * 100, 2)
+            if fundamentals["profit_margin_pct"] is None and ni is not None and rev and rev > 0:
+                fundamentals["profit_margin_pct"] = round((ni / rev) * 100, 2)
+            if fundamentals["debt_to_equity"] is None and debt_v is not None and eq and eq > 0:
+                fundamentals["debt_to_equity"] = round((debt_v / eq) * 100, 2)
+            if fundamentals["current_ratio"] is None and ca_v and cl_v and cl_v > 0:
+                fundamentals["current_ratio"] = round(ca_v / cl_v, 2)
+            if fundamentals["free_cash_flow"] is None and fcf_v is not None:
+                fundamentals["free_cash_flow"] = fcf_v
+            if fundamentals["ev_ebitda"] is None and mc and ebitda_v and ebitda_v > 0:
+                ev_est = mc + (nd_v or 0.0)
+                if ev_est > 0:
+                    fundamentals["ev_ebitda"] = round(ev_est / ebitda_v, 2)
+            if fundamentals["graham_fair_price"] is None:
+                fundamentals["graham_fair_price"] = deep_bundle["masters"]["graham"].get("fair_price_classic")
+            if fundamentals["revenue_growth_pct"] is None and len(ann_list) >= 2:
+                prev_rev = ann_list[-2].get("revenue")
+                if rev and prev_rev and prev_rev > 0:
+                    fundamentals["revenue_growth_pct"] = round(((rev - prev_rev) / prev_rev) * 100, 2)
+            if not sh_v and mc and price and price > 0:
+                pass
+
+        buffett_dcf = deep_bundle["masters"]["buffett"].get("intrinsic_value_dcf")
+        fundamentals["buffett_intrinsic_price"] = buffett_dcf
+    else:
+        deep_bundle = {"statements": None, "masters": None}
+        fundamentals["buffett_intrinsic_price"] = None
+
     if include_news:
         try:
             raw_news = yf_ticker.news or []
@@ -757,27 +838,6 @@ def analyze_stock(
         scoring = _score_etf_or_crypto(asset_class, fundamentals, technicals, news_analysis["overall_score"], price)
     else:
         scoring = _score_equity(fundamentals, technicals, news_analysis["overall_score"], price)
-
-    b3_meta = get_b3_catalog_metadata(ticker) if ticker.endswith(".SA") else None
-    if b3_meta and (not company_name or company_name == ticker):
-        company_name = b3_meta.get("name") or company_name
-
-    currency_code = info.get("currency") or ("BRL" if ticker.endswith(".SA") else "USD")
-    if include_deep:
-        deep_bundle = build_financials_and_masters(
-            yf_ticker=yf_ticker,
-            info=info,
-            price=price,
-            currency=currency_code,
-            asset_class=asset_class,
-            div_data=div_data,
-            company_name=company_name,
-        )
-        buffett_dcf = deep_bundle["masters"]["buffett"].get("intrinsic_value_dcf")
-        fundamentals["buffett_intrinsic_price"] = buffett_dcf
-    else:
-        deep_bundle = {"statements": None, "masters": None}
-        fundamentals["buffett_intrinsic_price"] = None
 
     result = {
         "ticker": ticker,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -158,43 +159,51 @@ def universal_search(query: str, limit: int = 16) -> list[dict[str, Any]]:
     if q_lower in _YF_SEARCH_CACHE and (now - _YF_SEARCH_CACHE[q_lower][0] < 300):
         yf_items = _YF_SEARCH_CACHE[q_lower][1]
     else:
-        try:
-            s_obj = yf.Search(q, max_results=10)
-            for quote in getattr(s_obj, "quotes", []) or []:
-                sym = (quote.get("symbol") or "").upper()
-                qt = (quote.get("quoteType") or "").upper()
-                if not sym or qt not in {"EQUITY", "ETF", "MUTUALFUND", "CRYPTOCURRENCY", "INDEX"}:
-                    continue
-                name = quote.get("longname") or quote.get("shortname") or sym
-                exch = quote.get("exchDisp") or quote.get("exchange") or "Global"
-                if qt == "CRYPTOCURRENCY" or sym.endswith("-USD"):
-                    ac = "Cripto"
-                elif qt == "ETF":
-                    ac = "ETF Global" if not sym.endswith(".SA") else "ETF"
-                elif sym.endswith(".SA"):
-                    ac = "Ação B3"
-                else:
-                    ac = "Internacional"
-                yf_items.append(
-                    {
-                        "symbol": sym,
-                        "display_symbol": sym.replace(".SA", ""),
-                        "name": name,
-                        "asset_class": ac,
-                        "exchange": exch,
-                        "sector": quote.get("sectorDisp") or ac,
-                        "subsector": quote.get("industryDisp") or "",
-                        "price": None,
-                        "change_pct": None,
-                        "volume": 0,
-                        "market_cap": None,
-                        "logo": "",
-                        "currency": "BRL" if sym.endswith(".SA") else "USD",
-                    }
-                )
-            _YF_SEARCH_CACHE[q_lower] = (now, yf_items)
-        except Exception:
-            pass
+        queries_to_try = [q]
+        if re.match(r"^[A-Z]{4}\d{1,2}$", q_upper):
+            queries_to_try.append(f"{q_upper}.SA")
+        seen_yf: set[str] = set()
+        for q_try in queries_to_try:
+            try:
+                s_obj = yf.Search(q_try, max_results=10)
+                for quote in getattr(s_obj, "quotes", []) or []:
+                    sym = (quote.get("symbol") or "").upper()
+                    qt = (quote.get("quoteType") or "").upper()
+                    if not sym or sym in seen_yf or qt not in {"EQUITY", "ETF", "MUTUALFUND", "CRYPTOCURRENCY", "INDEX"}:
+                        continue
+                    seen_yf.add(sym)
+                    name = quote.get("longname") or quote.get("shortname") or sym
+                    exch = quote.get("exchDisp") or quote.get("exchange") or "Global"
+                    if qt == "CRYPTOCURRENCY" or sym.endswith("-USD"):
+                        ac = "Cripto"
+                    elif qt == "ETF":
+                        ac = "ETF Global" if not sym.endswith(".SA") else "ETF"
+                    elif sym.endswith(".SA") and sym.replace(".SA", "").endswith("11"):
+                        ac = "FII / Fundo B3"
+                    elif sym.endswith(".SA"):
+                        ac = "Ação B3"
+                    else:
+                        ac = "Internacional"
+                    yf_items.append(
+                        {
+                            "symbol": sym,
+                            "display_symbol": sym.replace(".SA", ""),
+                            "name": name,
+                            "asset_class": ac,
+                            "exchange": exch,
+                            "sector": quote.get("sectorDisp") or ac,
+                            "subsector": quote.get("industryDisp") or "",
+                            "price": None,
+                            "change_pct": None,
+                            "volume": 0,
+                            "market_cap": None,
+                            "logo": "",
+                            "currency": "BRL" if sym.endswith(".SA") else "USD",
+                        }
+                    )
+            except Exception:
+                pass
+        _YF_SEARCH_CACHE[q_lower] = (now, yf_items)
 
     # Interleave exact global ticker matches at the top (e.g., NVDA, AAPL, O, VOO)
     merged: list[dict[str, Any]] = []
@@ -210,6 +219,49 @@ def universal_search(query: str, limit: int = 16) -> list[dict[str, Any]]:
         if y_item["symbol"] not in seen_symbols:
             merged.append(y_item)
             seen_symbols.add(y_item["symbol"])
+
+    # Always guarantee direct yfinance lookup when user types any valid ticker code (B3 or Global)
+    if re.match(r"^[A-Z0-9\-\.]{2,12}$", q_upper):
+        if re.match(r"^[A-Z]{4}\d{1,2}$", q_upper):
+            direct_sa = f"{q_upper}.SA"
+            if direct_sa not in seen_symbols:
+                merged.insert(
+                    0,
+                    {
+                        "symbol": direct_sa,
+                        "display_symbol": q_upper,
+                        "name": f"Buscar direto no Yahoo Finance ({direct_sa})",
+                        "asset_class": "FII / B3" if q_upper.endswith("11") else "BDR" if q_upper[-2:] in {"31", "32", "33", "34", "35", "39"} else "Ação B3",
+                        "exchange": "B3 (yfinance)",
+                        "sector": "Busca Direta",
+                        "subsector": "",
+                        "price": None,
+                        "change_pct": None,
+                        "volume": 0,
+                        "market_cap": None,
+                        "logo": "",
+                        "currency": "BRL",
+                    },
+                )
+                seen_symbols.add(direct_sa)
+        elif q_upper not in seen_symbols and f"{q_upper}.SA" not in seen_symbols:
+            merged.append(
+                {
+                    "symbol": q_upper,
+                    "display_symbol": q_upper,
+                    "name": f"Buscar código direto no Yahoo Finance ({q_upper})",
+                    "asset_class": "Internacional",
+                    "exchange": "Global (yfinance)",
+                    "sector": "Busca Direta",
+                    "subsector": "",
+                    "price": None,
+                    "change_pct": None,
+                    "volume": 0,
+                    "market_cap": None,
+                    "logo": "",
+                    "currency": "USD",
+                }
+            )
 
     return merged[:limit]
 
