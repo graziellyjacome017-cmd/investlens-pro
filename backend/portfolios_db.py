@@ -1,96 +1,227 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from analyzer import analyze_stock, get_usd_brl_rate, normalize_ticker
 
 DB_PATH = Path(__file__).resolve().parent / "investlens.db"
 
 
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(DB_PATH))
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON;")
-    return conn
+def _get_database_url() -> str:
+    # 1. Check standard environment variable
+    env_url = (os.environ.get("DATABASE_URL") or "").strip()
+    if env_url:
+        return env_url
+    # 2. Check Streamlit Cloud Secrets if running inside Streamlit
+    try:
+        import streamlit as st
+
+        sec_url = str(st.secrets.get("DATABASE_URL", "")).strip()
+        if sec_url:
+            return sec_url
+    except Exception:
+        pass
+    return ""
+
+
+def is_postgres_enabled() -> bool:
+    url = _get_database_url().lower()
+    return url.startswith("postgres://") or url.startswith("postgresql://")
+
+
+def get_storage_status() -> dict[str, Any]:
+    if is_postgres_enabled():
+        return {
+            "engine": "PostgreSQL (Nuvem Permanente)",
+            "persistent": True,
+        }
+    return {
+        "engine": "SQLite Local (Temporário na Nuvem)",
+        "persistent": False,
+    }
+
+
+class _DBWrapper:
+    """Thin unified wrapper supporting both PostgreSQL (psycopg3) and SQLite3."""
+
+    def __init__(self, conn: Any, is_pg: bool) -> None:
+        self.conn = conn
+        self.is_pg = is_pg
+
+    def _sql(self, query: str) -> str:
+        if self.is_pg:
+            return query.replace("?", "%s")
+        return query
+
+    def execute(self, query: str, params: tuple[Any, ...] = ()) -> Any:
+        q = self._sql(query)
+        if self.is_pg:
+            cur = self.conn.cursor()
+            cur.execute(q, params)
+            return cur
+        return self.conn.execute(q, params)
+
+    def fetchall(self, query: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+        cur = self.execute(query, params)
+        rows = cur.fetchall()
+        if self.is_pg:
+            cols = [desc[0] for desc in cur.description]
+            return [dict(zip(cols, r)) for r in rows]
+        return [dict(r) for r in rows]
+
+    def fetchone(self, query: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+        cur = self.execute(query, params)
+        row = cur.fetchone()
+        if row is None:
+            return None
+        if self.is_pg:
+            cols = [desc[0] for desc in cur.description]
+            return dict(zip(cols, row))
+        return dict(row)
+
+    def commit(self) -> None:
+        self.conn.commit()
+
+
+@contextmanager
+def _connect() -> Iterator[_DBWrapper]:
+    if is_postgres_enabled():
+        import psycopg
+
+        url = _get_database_url()
+        if url.startswith("postgres://"):
+            url = "postgresql://" + url[len("postgres://") :]
+        conn = psycopg.connect(url)
+        try:
+            yield _DBWrapper(conn, is_pg=True)
+        finally:
+            conn.close()
+    else:
+        conn = sqlite3.connect(str(DB_PATH))
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        try:
+            yield _DBWrapper(conn, is_pg=False)
+        finally:
+            conn.close()
 
 
 def init_db() -> None:
-    with _connect() as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS portfolios (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                owner_name TEXT NOT NULL,
-                is_primary INTEGER NOT NULL DEFAULT 0,
-                avatar_color TEXT NOT NULL DEFAULT 'emerald',
-                created_at TEXT NOT NULL
-            );
+    with _connect() as db:
+        if db.is_pg:
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS portfolios (
+                    id SERIAL PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    owner_name TEXT NOT NULL,
+                    is_primary INTEGER NOT NULL DEFAULT 0,
+                    avatar_color TEXT NOT NULL DEFAULT 'emerald',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS holdings (
+                    id SERIAL PRIMARY KEY,
+                    portfolio_id INTEGER NOT NULL REFERENCES portfolios(id) ON DELETE CASCADE,
+                    ticker TEXT NOT NULL,
+                    quantity DOUBLE PRECISION NOT NULL,
+                    avg_price DOUBLE PRECISION NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(portfolio_id, ticker)
+                )
+                """
+            )
+        else:
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS portfolios (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    owner_name TEXT NOT NULL,
+                    is_primary INTEGER NOT NULL DEFAULT 0,
+                    avatar_color TEXT NOT NULL DEFAULT 'emerald',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS holdings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    portfolio_id INTEGER NOT NULL,
+                    ticker TEXT NOT NULL,
+                    quantity REAL NOT NULL,
+                    avg_price REAL NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(portfolio_id, ticker),
+                    FOREIGN KEY(portfolio_id) REFERENCES portfolios(id) ON DELETE CASCADE
+                )
+                """
+            )
 
-            CREATE TABLE IF NOT EXISTS holdings (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                portfolio_id INTEGER NOT NULL,
-                ticker TEXT NOT NULL,
-                quantity REAL NOT NULL,
-                avg_price REAL NOT NULL,
-                created_at TEXT NOT NULL,
-                UNIQUE(portfolio_id, ticker),
-                FOREIGN KEY(portfolio_id) REFERENCES portfolios(id) ON DELETE CASCADE
-            );
-            """
-        )
-
-        count = conn.execute("SELECT COUNT(*) FROM portfolios").fetchone()[0]
+        row_cnt = db.fetchone("SELECT COUNT(*) AS cnt FROM portfolios")
+        count = int(row_cnt["cnt"]) if row_cnt else 0
         if count == 0:
             now = datetime.now(timezone.utc).isoformat()
-            conn.execute(
+            db.execute(
                 "INSERT INTO portfolios (name, owner_name, is_primary, avatar_color, created_at) VALUES (?, ?, ?, ?, ?)",
                 ("Minha Carteira", "Você", 1, "emerald", now),
             )
-            conn.commit()
+        db.commit()
 
 
 def list_portfolios_basic() -> list[dict[str, Any]]:
     init_db()
-    with _connect() as conn:
-        rows = conn.execute(
+    with _connect() as db:
+        return db.fetchall(
             """
-            SELECT p.*, COUNT(h.id) AS holdings_count
+            SELECT p.id, p.name, p.owner_name, p.is_primary, p.avatar_color, p.created_at,
+                   COUNT(h.id) AS holdings_count
             FROM portfolios p
             LEFT JOIN holdings h ON h.portfolio_id = p.id
-            GROUP BY p.id
+            GROUP BY p.id, p.name, p.owner_name, p.is_primary, p.avatar_color, p.created_at
             ORDER BY p.is_primary DESC, p.id ASC
             """
-        ).fetchall()
-        return [dict(r) for r in rows]
+        )
 
 
 def create_portfolio(name: str, owner_name: str, is_primary: bool = False, avatar_color: str = "sky") -> dict[str, Any]:
     init_db()
     now = datetime.now(timezone.utc).isoformat()
-    with _connect() as conn:
+    with _connect() as db:
         if is_primary:
-            conn.execute("UPDATE portfolios SET is_primary = 0")
-        cur = conn.execute(
+            db.execute("UPDATE portfolios SET is_primary = 0")
+        if db.is_pg:
+            row = db.fetchone(
+                "INSERT INTO portfolios (name, owner_name, is_primary, avatar_color, created_at) VALUES (?, ?, ?, ?, ?) RETURNING *",
+                (name.strip(), owner_name.strip(), 1 if is_primary else 0, avatar_color, now),
+            )
+            db.commit()
+            return row or {}
+        cur = db.execute(
             "INSERT INTO portfolios (name, owner_name, is_primary, avatar_color, created_at) VALUES (?, ?, ?, ?, ?)",
             (name.strip(), owner_name.strip(), 1 if is_primary else 0, avatar_color, now),
         )
-        conn.commit()
+        db.commit()
         pid = cur.lastrowid
-        row = conn.execute("SELECT * FROM portfolios WHERE id = ?", (pid,)).fetchone()
-        return dict(row)
+        return db.fetchone("SELECT * FROM portfolios WHERE id = ?", (pid,)) or {}
 
 
 def delete_portfolio(portfolio_id: int) -> bool:
     init_db()
-    with _connect() as conn:
-        cur = conn.execute("DELETE FROM portfolios WHERE id = ?", (portfolio_id,))
-        conn.commit()
-        return cur.rowcount > 0
+    with _connect() as db:
+        cur = db.execute("DELETE FROM portfolios WHERE id = ?", (portfolio_id,))
+        db.commit()
+        return (cur.rowcount or 0) > 0
 
 
 def upsert_holding(portfolio_id: int, raw_ticker: str, quantity: float, avg_price: float, mode: str = "set") -> dict[str, Any]:
@@ -99,61 +230,60 @@ def upsert_holding(portfolio_id: int, raw_ticker: str, quantity: float, avg_pric
         raise ValueError("Quantidade e preço médio devem ser maiores que zero.")
 
     ticker = normalize_ticker(raw_ticker)
-    # Validate ticker exists in market
     stock_data = analyze_stock(ticker, period="1mo", include_news=False, include_deep=False)
     canonical_ticker = stock_data["ticker"]
 
     now = datetime.now(timezone.utc).isoformat()
-    with _connect() as conn:
-        existing = conn.execute(
+    with _connect() as db:
+        existing = db.fetchone(
             "SELECT * FROM holdings WHERE portfolio_id = ? AND ticker = ?",
             (portfolio_id, canonical_ticker),
-        ).fetchone()
+        )
 
         if existing and mode == "add":
             old_qty = float(existing["quantity"])
             old_avg = float(existing["avg_price"])
             new_qty = old_qty + quantity
             new_avg = ((old_qty * old_avg) + (quantity * avg_price)) / new_qty
-            conn.execute(
+            db.execute(
                 "UPDATE holdings SET quantity = ?, avg_price = ? WHERE id = ?",
                 (round(new_qty, 6), round(new_avg, 4), existing["id"]),
             )
         elif existing:
-            conn.execute(
+            db.execute(
                 "UPDATE holdings SET quantity = ?, avg_price = ? WHERE id = ?",
                 (round(quantity, 6), round(avg_price, 4), existing["id"]),
             )
         else:
-            conn.execute(
+            db.execute(
                 "INSERT INTO holdings (portfolio_id, ticker, quantity, avg_price, created_at) VALUES (?, ?, ?, ?, ?)",
                 (portfolio_id, canonical_ticker, round(quantity, 6), round(avg_price, 4), now),
             )
-        conn.commit()
+        db.commit()
     return get_enriched_portfolio(portfolio_id)
 
 
 def delete_holding(portfolio_id: int, holding_id: int) -> dict[str, Any]:
     init_db()
-    with _connect() as conn:
-        conn.execute(
+    with _connect() as db:
+        db.execute(
             "DELETE FROM holdings WHERE id = ? AND portfolio_id = ?",
             (holding_id, portfolio_id),
         )
-        conn.commit()
+        db.commit()
     return get_enriched_portfolio(portfolio_id)
 
 
 def get_enriched_portfolio(portfolio_id: int) -> dict[str, Any]:
     init_db()
-    with _connect() as conn:
-        p_row = conn.execute("SELECT * FROM portfolios WHERE id = ?", (portfolio_id,)).fetchone()
+    with _connect() as db:
+        p_row = db.fetchone("SELECT * FROM portfolios WHERE id = ?", (portfolio_id,))
         if not p_row:
             raise ValueError(f"Carteira {portfolio_id} não encontrada.")
-        h_rows = conn.execute(
+        h_rows = db.fetchall(
             "SELECT * FROM holdings WHERE portfolio_id = ? ORDER BY id ASC",
             (portfolio_id,),
-        ).fetchall()
+        )
 
     usd_brl = get_usd_brl_rate()
     enriched_holdings: list[dict[str, Any]] = []
@@ -162,7 +292,6 @@ def get_enriched_portfolio(portfolio_id: int) -> dict[str, Any]:
     total_current_brl = 0.0
     total_annual_divs_brl = 0.0
     weighted_score_num = 0.0
-
     class_buckets: dict[str, float] = {}
 
     def _fetch_one(t_sym: str) -> dict[str, Any] | None:
@@ -214,10 +343,8 @@ def get_enriched_portfolio(portfolio_id: int) -> dict[str, Any]:
             graham_p = None
             bazin_p = None
 
-        invested_native = qty * avg_p
-        current_native = qty * curr_p
-        invested_brl = invested_native * fx
-        current_brl = current_native * fx
+        invested_brl = (qty * avg_p) * fx
+        current_brl = (qty * curr_p) * fx
         profit_brl = current_brl - invested_brl
         profit_pct = round(((curr_p - avg_p) / avg_p) * 100, 2) if avg_p > 0 else 0.0
 
@@ -278,8 +405,6 @@ def get_enriched_portfolio(portfolio_id: int) -> dict[str, Any]:
         for cls_name, val in sorted(class_buckets.items(), key=lambda kv: kv[1], reverse=True)
     ]
 
-    # Smart New Contribution Engine ("Onde Aportar Hoje?")
-    # Ranks positions that have Score >= 60 and lower current weight or discount vs fair price
     candidates = []
     for h in enriched_holdings:
         if h["score"] >= 58:
@@ -311,7 +436,8 @@ def get_enriched_portfolio(portfolio_id: int) -> dict[str, Any]:
     ]
 
     return {
-        "portfolio": dict(p_row),
+        "portfolio": p_row,
+        "storage": get_storage_status(),
         "usd_brl_rate": usd_brl,
         "summary": {
             "total_invested_brl": round(total_invested_brl, 2),
@@ -365,6 +491,5 @@ def get_friends_leaderboard() -> list[dict[str, Any]]:
         except Exception:
             continue
 
-    # Rank primarily by total profitability %, tie-break by quality_score
     board.sort(key=lambda x: (x["total_profit_pct"], x["quality_score"]), reverse=True)
     return board

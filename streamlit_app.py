@@ -21,6 +21,7 @@ from portfolios_db import (
     delete_portfolio,
     get_enriched_portfolio,
     get_friends_leaderboard,
+    get_storage_status,
     init_db,
     upsert_holding,
 )
@@ -719,6 +720,13 @@ elif st.session_state.active_nav == "📰 Notícias" and data:
 
 # ==================== SECTION 7: CARTEIRAS & AMIGOS ====================
 elif st.session_state.active_nav == "💼 Carteiras & Amigos":
+    db_st = get_storage_status()
+    if db_st["persistent"]:
+        st.success(f"🟢 Banco Permanente Conectado: **{db_st['engine']}** — suas carteiras ficam salvas na nuvem para sempre.")
+    else:
+        st.info(
+            "🟡 Usando **SQLite Local**. Para salvar suas carteiras permanentemente no Streamlit Cloud, adicione `DATABASE_URL` (Neon ou Supabase PostgreSQL gratuito) em **Settings → Secrets** no painel do Streamlit."
+        )
     st.markdown("#### 🏆 Arena de Carteiras — Minha Carteira vs Amigos")
     with st.spinner("Calculando rentabilidade e Yield on Cost das carteiras..."):
         lb = get_friends_leaderboard()
