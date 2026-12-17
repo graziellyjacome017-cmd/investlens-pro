@@ -39,7 +39,7 @@ st.markdown(
     <style>
     .stApp { background-color: #020617; color: #f1f5f9; }
     .block-container {
-        padding-top: 1rem !important;
+        padding-top: 3.4rem !important;
         padding-bottom: 2.2rem !important;
         padding-left: 1.5rem !important;
         padding-right: 1.5rem !important;
@@ -204,7 +204,7 @@ with top_c1:
 
 with top_c2:
     with st.form("top_universal_search", clear_on_submit=False, border=False):
-        sc_in, sc_btn = st.columns([3.8, 1.1])
+        sc_in, sc_btn = st.columns([3.3, 1.4])
         q_typed = sc_in.text_input(
             "Buscar qualquer ativo",
             placeholder="Digite QUALQUER código (GARE11, PETR4, NVDA, BTC-USD) ou nome (Kinea, Apple)...",
