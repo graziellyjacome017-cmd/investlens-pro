@@ -47,40 +47,10 @@ def init_db() -> None:
         count = conn.execute("SELECT COUNT(*) FROM portfolios").fetchone()[0]
         if count == 0:
             now = datetime.now(timezone.utc).isoformat()
-            cur1 = conn.execute(
+            conn.execute(
                 "INSERT INTO portfolios (name, owner_name, is_primary, avatar_color, created_at) VALUES (?, ?, ?, ?, ?)",
-                ("Minha Carteira Principal", "Você", 1, "emerald", now),
+                ("Minha Carteira", "Você", 1, "emerald", now),
             )
-            p1_id = cur1.lastrowid
-            seed_p1 = [
-                ("PETR4.SA", 200, 33.50),
-                ("WEGE3.SA", 120, 38.20),
-                ("MXRF11.SA", 600, 9.10),
-                ("HGLG11.SA", 35, 156.00),
-                ("NVDA", 10, 112.00),
-            ]
-            for t, qty, avg in seed_p1:
-                conn.execute(
-                    "INSERT INTO holdings (portfolio_id, ticker, quantity, avg_price, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (p1_id, t, qty, avg, now),
-                )
-
-            cur2 = conn.execute(
-                "INSERT INTO portfolios (name, owner_name, is_primary, avatar_color, created_at) VALUES (?, ?, ?, ?, ?)",
-                ("Carteira do Lucas", "Lucas (Amigo)", 0, "sky", now),
-            )
-            p2_id = cur2.lastrowid
-            seed_p2 = [
-                ("VALE3.SA", 150, 59.80),
-                ("ITUB4.SA", 220, 31.40),
-                ("XPML11.SA", 55, 108.50),
-                ("AAPL34.SA", 60, 82.00),
-            ]
-            for t, qty, avg in seed_p2:
-                conn.execute(
-                    "INSERT INTO holdings (portfolio_id, ticker, quantity, avg_price, created_at) VALUES (?, ?, ?, ?, ?)",
-                    (p2_id, t, qty, avg, now),
-                )
             conn.commit()
 
 

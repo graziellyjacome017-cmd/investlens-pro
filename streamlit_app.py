@@ -785,12 +785,12 @@ elif st.session_state.active_nav == "💼 Carteiras & Amigos":
                 eqty = int(abrl // ubrl) if ubrl > 0 else 0
                 st.markdown(f"- **{sug['display_ticker']}** (`{sug['share_pct']}%`): **{fmt_curr(abrl, 'BRL')}** (~{eqty} unid.) — *{sug['reason']}*")
 
-        with st.expander(f"➕ Adicionar / Atualizar Ativo em {enr['portfolio']['name']}"):
+        with st.expander(f"➕ Adicionar / Atualizar Ativo em {enr['portfolio']['name']}", expanded=(len(enr["holdings"]) == 0)):
             with st.form("add_h_form"):
                 h1, h2, h3, h4 = st.columns(4)
-                ht = h1.text_input("Ticker", placeholder="Ex: GARE11, BBAS3, NVDA")
+                ht = h1.text_input("Ticker", placeholder="Ex: GARE11, PETR4, MXRF11, NVDA")
                 hq = h2.number_input("Quantidade", min_value=0.01, value=100.0)
-                ha = h3.number_input("Preço Médio", min_value=0.01, value=10.0)
+                ha = h3.number_input("Preço Médio Pago", min_value=0.01, value=10.0)
                 hm = h4.selectbox("Modo", ["add", "set"], format_func=lambda x: "Somar aporte (PM)" if x == "add" else "Posição exata")
                 if st.form_submit_button("Salvar Ativo", type="primary") and ht.strip():
                     try:

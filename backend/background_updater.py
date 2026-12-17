@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from catalog_and_screener import load_b3_catalog
@@ -37,10 +37,10 @@ def run_refresh_cycle() -> dict[str, Any]:
         pass
 
     now_utc = datetime.now(timezone.utc)
-    now_local = datetime.now().strftime("%H:%M:%S")
+    now_brt = (now_utc - timedelta(hours=3)).strftime("%H:%M:%S")
     _JOB_STATE["cycles_completed"] += 1
     _JOB_STATE["last_run_iso"] = now_utc.isoformat()
-    _JOB_STATE["last_run_br"] = now_local
+    _JOB_STATE["last_run_br"] = f"{now_brt} BRT"
     _JOB_STATE["last_error"] = None
     return dict(_JOB_STATE)
 
