@@ -1,0 +1,18 @@
+{
+  "name": "InvestLens INSTITUTIONAL",
+  "short_name": "InvestLens",
+  "description": "Terminal profissional de investimentos: Ações B3, FIIs, BDRs, Global, Graham & Buffett, Leitor de Balanços PDF e Carteiras.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020617",
+  "theme_color": "#020617",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

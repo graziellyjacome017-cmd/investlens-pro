@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: investlens-institutional
+    runtime: docker
+    plan: free
+    autoDeploy: true
+    envVars:
+      - key: SERVE_STATIC
+        value: "1"

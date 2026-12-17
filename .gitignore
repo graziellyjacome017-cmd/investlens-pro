@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+frontend/node_modules/
+frontend/dist/
+backend/investlens.db
+backend/b3_catalog_cache.json
+.env
