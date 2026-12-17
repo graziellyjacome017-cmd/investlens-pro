@@ -13,6 +13,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from analyzer import analyze_stock, get_market_ranking
+from background_updater import get_job_status, run_refresh_cycle, start_background_refresh_job
 from catalog_and_screener import explore_market_catalog, load_b3_catalog, universal_search
 from portfolios_db import (
     create_portfolio,
@@ -144,9 +145,14 @@ def fmt_mult(val):
     return f"{val:.2f}x".replace(".", ",")
 
 
-# Initialize DB & B3 Catalog once
-init_db()
-load_b3_catalog()
+@st.cache_resource
+def _boot_services():
+    init_db()
+    load_b3_catalog()
+    return start_background_refresh_job(interval_seconds=300)
+
+
+_boot_services()
 
 if "active_ticker" not in st.session_state:
     st.session_state.active_ticker = "PETR4.SA"
@@ -154,6 +160,8 @@ if "period" not in st.session_state:
     st.session_state.period = "1y"
 if "force_refresh" not in st.session_state:
     st.session_state.force_refresh = False
+if "auto_live_60s" not in st.session_state:
+    st.session_state.auto_live_60s = True
 if "custom_audit" not in st.session_state:
     st.session_state.custom_audit = None
 if "custom_report_text" not in st.session_state:
@@ -223,9 +231,43 @@ with st.sidebar:
         options=["1mo", "3mo", "6mo", "1y", "5y"],
         value=st.session_state.period,
     )
+    st.session_state.auto_live_60s = st.toggle(
+        "🟢 Ao Vivo (Auto-Atualização 60s)",
+        value=st.session_state.auto_live_60s,
+    )
     if st.button("🔄 Atualizar Dados ao Vivo Agora", use_container_width=True):
         st.session_state.force_refresh = True
         st.rerun()
+
+    job_st = get_job_status()
+    st.caption(
+        f"⚙️ Job de Fundo: **{'Ativo' if job_st.get('running') else 'Parado'}** (ciclos: `{job_st.get('cycles_completed', 0)}` • último: `{job_st.get('last_run_br', 'Iniciando...')}`)"
+    )
+
+
+@st.fragment(run_every=60)
+def _live_market_pulse_strip():
+    if not st.session_state.auto_live_60s:
+        return
+    try:
+        live_snap = analyze_stock(
+            raw_ticker=st.session_state.active_ticker,
+            period="1mo",
+            include_news=False,
+            include_deep=False,
+            force_refresh=True,
+        )
+        j_st = get_job_status()
+        p_str = fmt_curr(live_snap.get("price"), live_snap.get("currency", "BRL"))
+        chg_str = fmt_pct(live_snap.get("change_pct"), sign=True)
+        st.caption(
+            f"🟢 **PULSO AO VIVO (60s)** • `{live_snap['display_ticker']}`: **{p_str}** ({chg_str}) • Job em 2º plano: {j_st.get('cycles_completed', 0)} ciclos (último às {j_st.get('last_run_br', '—')})"
+        )
+    except Exception:
+        pass
+
+
+_live_market_pulse_strip()
 
 
 # ================= LOAD ACTIVE ASSET DATA =================

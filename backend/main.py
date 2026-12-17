@@ -10,6 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from analyzer import analyze_stock, get_market_ranking, search_assets
+from background_updater import get_job_status, run_refresh_cycle, start_background_refresh_job
 from catalog_and_screener import explore_market_catalog, load_b3_catalog
 from portfolios_db import (
     create_portfolio,
@@ -61,6 +62,7 @@ class AIAskPayload(BaseModel):
 def on_startup() -> None:
     init_db()
     load_b3_catalog()
+    start_background_refresh_job(interval_seconds=300)
 
 
 @app.get("/api/health")
@@ -71,7 +73,13 @@ def health() -> dict[str, Any]:
         "version": "4.0.0",
         "b3_catalog_assets": len(cat),
         "llm_configured": bool(os.environ.get("GEMINI_API_KEY", "").strip()),
+        "refresh_job": get_job_status(),
     }
+
+
+@app.post("/api/job/refresh-now")
+def trigger_refresh_job_now() -> dict[str, Any]:
+    return run_refresh_cycle()
 
 
 @app.get("/api/search")
